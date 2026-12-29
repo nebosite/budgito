@@ -8,6 +8,7 @@ import type {
 } from '../shared/types'
 import { effectiveDate, effectiveValue } from '../shared/records'
 import { Grid, formatAmount } from './grid'
+import { foldForMatch, rankCategories } from './category-match'
 import { defaultSpendingWindow } from './report'
 import './budget.css'
 
@@ -2179,17 +2180,14 @@ function SectionAdder({ categories, onCommit, onCancel }: SectionAdderProps): JS
     inputRef.current?.focus()
   }, [])
 
-  const matches = useMemo(() => {
-    const sorted = [...categories].sort((a, b) =>
-      a.toLowerCase().localeCompare(b.toLowerCase()),
-    )
-    const q = input.trim().toLowerCase()
-    return q === '' ? sorted : sorted.filter((c) => c.toLowerCase().includes(q))
-  }, [categories, input])
+  // Loose matching, so a mistyped name still finds its category. The incoming
+  // list is already alphabetical, which is the tie-break within a match tier.
+  const matches = useMemo(() => rankCategories(categories, input), [categories, input])
 
   function resolvedValue(): string {
     const trimmed = input.trim()
-    const exact = categories.find((c) => c.toLowerCase() === trimmed.toLowerCase())
+    const folded = foldForMatch(trimmed)
+    const exact = categories.find((c) => foldForMatch(c) === folded)
     if (exact) return exact
     return matches.length > 0 ? matches[0] : trimmed
   }

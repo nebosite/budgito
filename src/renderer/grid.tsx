@@ -6,6 +6,7 @@ import { computeSortOrder } from './sort'
 import type { ColumnKind, SortCriterion, SortState } from './sort'
 import { isFilterActive, recordPassesFilter } from './filter'
 import type { FilterCriteria } from './filter'
+import { foldForMatch, rankCategories, sortByUsage } from './category-match'
 import './grid.css'
 
 const ROW_HEIGHT = 21
@@ -437,6 +438,13 @@ export function Grid({
     OVERSCAN,
   )
 
+  // Categories offered to the category editor, most-used first. Ordering here
+  // rather than in the editor keeps the count off the per-keystroke path.
+  const orderedCategories = useMemo(
+    () => sortByUsage(categories, records),
+    [categories, records],
+  )
+
   const fillLo = drag ? Math.min(drag.sourceView, drag.currentView) : -1
   const fillHi = drag ? Math.max(drag.sourceView, drag.currentView) : -1
 
@@ -450,7 +458,7 @@ export function Grid({
         top={v * ROW_HEIGHT}
         record={records[i]}
         sessionAdded={sessionAddedKeys?.has(records[i].key) ?? false}
-        categories={categories}
+        categories={orderedCategories}
         editingField={editing && editing.row === i ? editing.field : null}
         fillField={inFillRange ? drag.field : null}
         onFillStart={(field, clientY) => startFill(field, i, v, clientY)}
@@ -915,7 +923,22 @@ function CategoryEditor({
   onMove,
 }: CategoryEditorProps): JSX.Element {
   const [input, setInput] = useState(initialValue)
+  // Whether the suggestion list is expanded. It opens with the editor so the
+  // choices are visible straight away, Escape collapses it, and typing brings
+  // it back. While it is expanded the arrow keys belong to it; collapsed, they
+  // go back to walking the transaction list.
+  const [open, setOpen] = useState(true)
+  // Whether the user has typed. Until they do, the list shows every category
+  // instead of narrowing to the value already in the cell — a picker is opened
+  // to change a value, not to confirm it, and a one-entry list gives the arrow
+  // keys nothing to move through. The text starts selected, so the first
+  // keystroke replaces it and starts filtering for real.
+  const [filtering, setFiltering] = useState(false)
+  // Which suggestion the arrow keys have landed on; null until they're used,
+  // meaning "wherever the default is".
+  const [highlight, setHighlight] = useState<number | null>(null)
   const inputRef = useRef<HTMLInputElement>(null)
+  const listRef = useRef<HTMLDivElement>(null)
   // Guards against a trailing blur firing after Enter/Escape/arrow/click
   // already resolved the edit (which would commit or cancel a second time).
   const doneRef = useRef(false)
@@ -925,26 +948,47 @@ function CategoryEditor({
     inputRef.current?.select()
   }, [])
 
-  // Prediction: categories containing what's typed anywhere, sorted.
-  const matches = useMemo(() => {
-    const sorted = [...categories].sort((a, b) =>
-      a.toLowerCase().localeCompare(b.toLowerCase()),
-    )
-    const q = input.trim().toLowerCase()
-    return q === '' ? sorted : sorted.filter((c) => c.toLowerCase().includes(q))
-  }, [categories, input])
+  // Categories that match what's typed, loosely (see category-match), ordered
+  // best match first and, among equally good matches, most-used first.
+  const query = filtering ? input : ''
+  const matches = useMemo(() => rankCategories(categories, query), [categories, query])
 
-  // The value Enter commits: an exact existing category (case-insensitive)
-  // wins; otherwise the top prediction; otherwise the typed text becomes a
-  // brand-new category.
+  // An empty list isn't really expanded, so the arrow keys stay with the grid.
+  const expanded = open && matches.length > 0
+  // Start on the cell's own category when it has one, so arrowing moves from
+  // where the user already is; otherwise on the best match.
+  const defaultIndex = filtering
+    ? 0
+    : Math.max(
+        0,
+        matches.findIndex((c) => foldForMatch(c) === foldForMatch(input)),
+      )
+  const activeIndex = Math.min(highlight ?? defaultIndex, matches.length - 1)
+
+  // Keep the arrowed-to suggestion on screen — the list scrolls past 180px.
+  useEffect(() => {
+    if (!expanded) return
+    const item = listRef.current?.children[activeIndex] as HTMLElement | undefined
+    item?.scrollIntoView?.({ block: 'nearest' })
+  }, [expanded, activeIndex])
+
+  // The value Enter commits.
+  //
+  // A highlighted suggestion wins, but only once the user has engaged with the
+  // list by typing or arrowing — otherwise a stray blur on a cell they merely
+  // glanced at would rewrite it with whatever happened to be at the top.
+  //
+  // Failing that it's the typed text: resolved to an existing category when it
+  // names one, and otherwise kept verbatim as a brand-new category. That is
+  // also the escape hatch for adding a name that loosely resembles one already
+  // on the list — Escape collapses the list, then Enter saves what you typed.
   function resolvedValue(): string {
+    if (expanded && (filtering || highlight !== null)) return matches[activeIndex]
     const trimmed = input.trim()
-    const exact = categories.find((c) => c.toLowerCase() === trimmed.toLowerCase())
-    if (exact) return exact
-    return matches.length > 0 ? matches[0] : trimmed
+    const folded = foldForMatch(trimmed)
+    const exact = categories.find((c) => foldForMatch(c) === folded)
+    return exact ?? trimmed
   }
-
-  const predicted = resolvedValue()
 
   function commit(advance: boolean): void {
     if (doneRef.current) return
@@ -961,13 +1005,23 @@ function CategoryEditor({
     } else if (e.key === 'Escape') {
       e.preventDefault()
       if (doneRef.current) return
+      // Collapse the list first; a second Escape abandons the edit.
+      if (expanded) {
+        setOpen(false)
+        return
+      }
       doneRef.current = true
       onCancel()
     } else if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
       e.preventDefault()
       if (doneRef.current) return
+      const delta = e.key === 'ArrowUp' ? -1 : 1
+      if (expanded) {
+        setHighlight(Math.max(0, Math.min(activeIndex + delta, matches.length - 1)))
+        return
+      }
       doneRef.current = true
-      onMove(e.key === 'ArrowUp' ? -1 : 1)
+      onMove(delta)
     }
   }
 
@@ -978,16 +1032,27 @@ function CategoryEditor({
         type="text"
         value={input}
         className="cell-edit-input"
-        onChange={(e) => setInput(e.target.value)}
+        role="combobox"
+        aria-expanded={expanded}
+        aria-controls="cat-suggest-list"
+        aria-label="Category"
+        onChange={(e) => {
+          setInput(e.target.value)
+          setFiltering(true)
+          setHighlight(null)
+          setOpen(true)
+        }}
         onKeyDown={onKeyDown}
         onBlur={() => commit(false)}
       />
-      {matches.length > 0 && (
-        <div className="cat-suggest">
-          {matches.map((c) => (
+      {expanded && (
+        <div className="cat-suggest" id="cat-suggest-list" role="listbox" ref={listRef}>
+          {matches.map((c, i) => (
             <div
               key={c}
-              className={`cat-suggest-item${c === predicted ? ' cat-suggest-item-active' : ''}`}
+              role="option"
+              aria-selected={i === activeIndex}
+              className={`cat-suggest-item${i === activeIndex ? ' cat-suggest-item-active' : ''}`}
               onMouseDown={(e) => e.preventDefault()}
               onClick={() => {
                 if (doneRef.current) return
