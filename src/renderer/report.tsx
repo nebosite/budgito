@@ -1,7 +1,8 @@
 import { useMemo, useState } from 'react'
 import type { OriginalTransaction, TransactionRecord } from '../shared/types'
 import { effectiveDate, effectiveValue } from '../shared/records'
-import { Grid, formatAmount } from './grid'
+import { Grid } from './grid'
+import { formatAmount } from './format'
 import './report.css'
 
 /** Bucket for records whose effective category is blank. */

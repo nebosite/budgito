@@ -102,3 +102,99 @@ describe('dateInRange', () => {
     expect(dateInRange(rec({ date: '2025-01-01' }, { date: '2021-06-15' }), '2021-01-01', '2021-12-31')).toBe(true)
   })
 })
+
+// The free-text box searches dates and amounts as the grid prints them, not
+// as they are stored. These are the cases that drove the behavior.
+const DATE_FIELDS: (keyof OriginalTransaction)[] = ['date']
+const AMOUNT_FIELDS: (keyof OriginalTransaction)[] = ['amount']
+
+describe('recordMatchesFilter on dates', () => {
+  it("matches 12/08/2026 on '08/20' via the zero-padded form", () => {
+    expect(recordMatchesFilter(rec({ date: '2026-12-08' }), '08/20', DATE_FIELDS)).toBe(true)
+  })
+
+  it("matches 08/20/2022 on '08/20'", () => {
+    expect(recordMatchesFilter(rec({ date: '2022-08-20' }), '08/20', DATE_FIELDS)).toBe(true)
+  })
+
+  it('matches the unpadded form the grid actually displays', () => {
+    expect(recordMatchesFilter(rec({ date: '2026-12-08' }), '12/8', DATE_FIELDS)).toBe(true)
+    expect(recordMatchesFilter(rec({ date: '2026-12-08' }), '12/8/2026', DATE_FIELDS)).toBe(true)
+  })
+
+  it('matches a full padded date', () => {
+    expect(recordMatchesFilter(rec({ date: '2022-08-20' }), '08/20/2022', DATE_FIELDS)).toBe(true)
+  })
+
+  it('matches on the year alone', () => {
+    expect(recordMatchesFilter(rec({ date: '2022-08-20' }), '2022', DATE_FIELDS)).toBe(true)
+    expect(recordMatchesFilter(rec({ date: '2026-12-08' }), '2022', DATE_FIELDS)).toBe(false)
+  })
+
+  it('does not match an unrelated date', () => {
+    expect(recordMatchesFilter(rec({ date: '2026-12-08' }), '09/14', DATE_FIELDS)).toBe(false)
+  })
+
+  it('uses the overridden date', () => {
+    const r = rec({ date: '2026-12-08' }, { date: '2022-08-20' })
+    expect(recordMatchesFilter(r, '08/20/2022', DATE_FIELDS)).toBe(true)
+    expect(recordMatchesFilter(r, '12/08/2026', DATE_FIELDS)).toBe(false)
+  })
+})
+
+describe('recordMatchesFilter on amounts', () => {
+  it("matches both $1443.32 and $3.30 on '3.3'", () => {
+    expect(recordMatchesFilter(rec({ amount: 1443.32 }), '3.3', AMOUNT_FIELDS)).toBe(true)
+    expect(recordMatchesFilter(rec({ amount: 3.3 }), '3.3', AMOUNT_FIELDS)).toBe(true)
+  })
+
+  it("'$3.3' matches $3.39 but not $1443.32", () => {
+    expect(recordMatchesFilter(rec({ amount: 3.39 }), '$3.3', AMOUNT_FIELDS)).toBe(true)
+    expect(recordMatchesFilter(rec({ amount: 1443.32 }), '$3.3', AMOUNT_FIELDS)).toBe(false)
+  })
+
+  it('anchors the same way for negative amounts, where the sign leads', () => {
+    expect(recordMatchesFilter(rec({ amount: -3.39 }), '$3.3', AMOUNT_FIELDS)).toBe(true)
+    expect(recordMatchesFilter(rec({ amount: -1443.32 }), '$3.3', AMOUNT_FIELDS)).toBe(false)
+    expect(recordMatchesFilter(rec({ amount: -1443.32 }), '3.3', AMOUNT_FIELDS)).toBe(true)
+  })
+
+  it('matches a whole-dollar amount typed without cents', () => {
+    expect(recordMatchesFilter(rec({ amount: -1800 }), '1800', AMOUNT_FIELDS)).toBe(true)
+    expect(recordMatchesFilter(rec({ amount: -1800 }), '$1800.00', AMOUNT_FIELDS)).toBe(true)
+  })
+
+  it('does not match an unrelated amount', () => {
+    expect(recordMatchesFilter(rec({ amount: -54.21 }), '3.3', AMOUNT_FIELDS)).toBe(false)
+  })
+
+  it('uses the overridden amount', () => {
+    const r = rec({ amount: -54.21 }, { amount: -3.3 })
+    expect(recordMatchesFilter(r, '$3.30', AMOUNT_FIELDS)).toBe(true)
+    expect(recordMatchesFilter(r, '54.21', AMOUNT_FIELDS)).toBe(false)
+  })
+})
+
+describe('recordMatchesFilter across every searched field', () => {
+  const ALL: (keyof OriginalTransaction)[] = [
+    'account',
+    'merchant',
+    'category',
+    'originalStatement',
+    'notes',
+    'tags',
+    'date',
+    'amount',
+  ]
+
+  it('still matches text fields once dates and amounts are in the list', () => {
+    expect(recordMatchesFilter(rec({ merchant: 'Costco' }), 'costco', ALL)).toBe(true)
+  })
+
+  it('finds a transaction by its date or its amount', () => {
+    const r = rec({ merchant: 'Costco', date: '2026-12-08', amount: -212.44 })
+    expect(recordMatchesFilter(r, '12/08/2026', ALL)).toBe(true)
+    expect(recordMatchesFilter(r, '212.44', ALL)).toBe(true)
+    expect(recordMatchesFilter(r, 'walmart', ALL)).toBe(false)
+  })
+})

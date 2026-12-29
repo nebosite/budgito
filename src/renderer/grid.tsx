@@ -7,6 +7,7 @@ import type { ColumnKind, SortCriterion, SortState } from './sort'
 import { isFilterActive, recordPassesFilter } from './filter'
 import type { FilterCriteria } from './filter'
 import { foldForMatch, rankCategories, sortByUsage } from './category-match'
+import { formatAmount, formatDate } from './format'
 import './grid.css'
 
 const ROW_HEIGHT = 21
@@ -51,21 +52,14 @@ const COLUMNS: Column[] = [
   { field: 'tags', label: 'Tags', kind: 'text' },
 ]
 
-/** Columns the free-text filter searches: every text-valued column. */
-export const TEXT_FIELDS: EditableField[] = COLUMNS.filter((c) => c.kind === 'text').map(
-  (c) => c.field as EditableField,
-)
-
-function formatDate(iso: string): string {
-  const [y, m, d] = iso.split('-').map(Number)
-  if (!y || !m || !d) return iso
-  return `${m}/${d}/${y}`
-}
-
-export function formatAmount(n: number): string {
-  const sign = n < 0 ? '-' : ''
-  return `${sign}$${Math.abs(n).toFixed(2)}`
-}
+/**
+ * Columns the free-text filter searches: every text column, plus date and
+ * amount, which match against how they are displayed (see `format.ts`) so a
+ * query like "08/20" or "$3.3" finds them.
+ */
+export const SEARCH_FIELDS: EditableField[] = COLUMNS.filter(
+  (c) => c.kind === 'text' || c.kind === 'date' || c.kind === 'number',
+).map((c) => c.field as EditableField)
 
 function formatField(value: unknown, field: ColumnField): string {
   if (field === 'amount' && typeof value === 'number') return formatAmount(value)
@@ -207,7 +201,7 @@ export function Grid({
     const filtered = !filtersActive
       ? null
       : records.reduce<number[]>((acc, r, i) => {
-          if (recordPassesFilter(r, criteria, TEXT_FIELDS)) acc.push(i)
+          if (recordPassesFilter(r, criteria, SEARCH_FIELDS)) acc.push(i)
           return acc
         }, [])
     if (sort.length === 0) return filtered

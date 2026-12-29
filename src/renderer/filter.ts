@@ -1,10 +1,34 @@
 import type { OriginalTransaction, TransactionRecord } from '../shared/types'
 import { effectiveValue } from '../shared/records'
+import { formatAmount, formatDate, formatDatePadded } from './format'
+
+/**
+ * Every rendering of one field that free-text search should look at.
+ *
+ * Text fields are searched as stored. Dates and amounts are searched as the
+ * grid prints them, so what the user types looks like what they see: a date
+ * matches in both its padded and unpadded form, and an amount keeps its
+ * dollar sign, which is what lets a leading `$` in the query anchor to the
+ * start of the number.
+ */
+function searchableText(
+  record: TransactionRecord,
+  field: keyof OriginalTransaction,
+): string[] {
+  const value = effectiveValue(record, field)
+  if (value == null) return []
+  if (field === 'amount' && typeof value === 'number') return [formatAmount(value)]
+  if (field === 'date' && typeof value === 'string') {
+    return [formatDate(value), formatDatePadded(value)]
+  }
+  return [String(value)]
+}
 
 /**
  * Whether a record matches a free-text filter. The query is matched
  * case-insensitively as a substring against each of the given fields'
- * effective (override-aware) values. A blank query matches every record.
+ * effective (override-aware) values, rendered by `searchableText`. A blank
+ * query matches every record.
  */
 export function recordMatchesFilter(
   record: TransactionRecord,
@@ -13,10 +37,9 @@ export function recordMatchesFilter(
 ): boolean {
   const q = query.trim().toLowerCase()
   if (q === '') return true
-  return fields.some((field) => {
-    const value = effectiveValue(record, field)
-    return value != null && String(value).toLowerCase().includes(q)
-  })
+  return fields.some((field) =>
+    searchableText(record, field).some((text) => text.toLowerCase().includes(q)),
+  )
 }
 
 /**
