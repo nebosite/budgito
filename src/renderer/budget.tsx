@@ -173,6 +173,49 @@ export function deleteRow(
   }
 }
 
+/** A YYYY-MM month's position in the calendar year, 0 for January. */
+function monthOfYear(ym: string): number {
+  const m = Number(ym.split('-')[1])
+  return Number.isFinite(m) && m >= 1 && m <= 12 ? m - 1 : 0
+}
+
+/**
+ * A copy of `source` under a new name and start month.
+ *
+ * Rows keep their section, order, category, and yearly cap. Amounts and
+ * comments are realigned by month of the year, so whatever was planned for
+ * March still sits under March in the copy. The columns wrap rather than
+ * falling off the end, which is what makes copying one year's budget into
+ * the next produce the same twelve numbers however the start months differ.
+ */
+export function copyBudget(source: Budget, name: string, startMonth: string): Budget {
+  // New column j shows the same month of the year as source column j + shift.
+  const shift = (monthOfYear(startMonth) - monthOfYear(source.startMonth) + 12) % 12
+
+  function copyRow(row: BudgetRow): BudgetRow {
+    const at = (j: number): number => (j + shift) % 12
+    const copied: BudgetRow = {
+      category: row.category,
+      amounts: Array.from({ length: 12 }, (_, j) => row.amounts[at(j)] ?? 0),
+    }
+    if (row.budgeted !== undefined) copied.budgeted = row.budgeted
+    if (row.comments) {
+      const comments = Array.from({ length: 12 }, (_, j) => row.comments?.[at(j)] ?? '')
+      // Match the storage convention: an all-blank row carries no field.
+      if (comments.some((c) => c !== '')) copied.comments = comments
+    }
+    return copied
+  }
+
+  return {
+    name,
+    startMonth,
+    income: source.income.map(copyRow),
+    bills: source.bills.map(copyRow),
+    discretionary: source.discretionary.map(copyRow),
+  }
+}
+
 /**
  * Original-array indices of the non-ignored transactions whose effective
  * category matches the given budget cell's row category (case-insensitive,
@@ -1045,18 +1088,21 @@ export function BudgetView({
     onChange(budgets.map((b) => (b.name === selected.name ? next : b)))
   }
 
-  function handleCreate(name: string, startMonth: string): void {
+  function handleCreate(name: string, startMonth: string, copyCurrent: boolean): void {
     const rows: BudgetRow[] = availableCategories.map((category) => ({
       category,
       amounts: new Array<number>(12).fill(0),
     }))
-    const next: Budget = {
-      name,
-      startMonth,
-      income: [],
-      bills: [],
-      discretionary: rows,
-    }
+    const next: Budget =
+      copyCurrent && selected
+        ? copyBudget(selected, name, startMonth)
+        : {
+            name,
+            startMonth,
+            income: [],
+            bills: [],
+            discretionary: rows,
+          }
     onChange([...budgets, next])
     setSelectedName(name)
     setNewOpen(false)
@@ -1272,6 +1318,7 @@ export function BudgetView({
       {newOpen && (
         <NewBudgetModal
           existingNames={budgets.map((b) => b.name)}
+          copySourceName={selected?.name ?? null}
           onCancel={() => setNewOpen(false)}
           onCreate={handleCreate}
         />
@@ -1986,24 +2033,28 @@ function BudgetedCell({
 
 interface NewBudgetModalProps {
   existingNames: string[]
+  /** Name of the budget currently open, if any — the one "copy" would copy. */
+  copySourceName: string | null
   onCancel: () => void
-  onCreate: (name: string, startMonth: string) => void
+  onCreate: (name: string, startMonth: string, copyCurrent: boolean) => void
 }
 
 function NewBudgetModal({
   existingNames,
+  copySourceName,
   onCancel,
   onCreate,
 }: NewBudgetModalProps): JSX.Element {
   const [name, setName] = useState('')
   const [startMonth, setStartMonth] = useState(() => currentMonth())
+  const [copyCurrent, setCopyCurrent] = useState(false)
 
   const trimmed = name.trim()
   const exists = existingNames.some((n) => n.toLowerCase() === trimmed.toLowerCase())
   const valid = trimmed !== '' && startMonth !== '' && !exists
 
   function submit(): void {
-    if (valid) onCreate(trimmed, startMonth)
+    if (valid) onCreate(trimmed, startMonth, copyCurrent && copySourceName !== null)
   }
 
   return (
@@ -2038,6 +2089,23 @@ function NewBudgetModal({
             onChange={(e) => setStartMonth(e.target.value)}
           />
         </div>
+        {copySourceName !== null && (
+          <div className="budget-modal-field budget-modal-check">
+            <label htmlFor="budget-new-copy">
+              <input
+                id="budget-new-copy"
+                type="checkbox"
+                checked={copyCurrent}
+                onChange={(e) => setCopyCurrent(e.target.checked)}
+              />
+              Copy “{copySourceName}”
+            </label>
+            <div className="budget-modal-hint">
+              Brings over every row, amount, yearly cap and comment, lined up so
+              each month of the year keeps its planned value.
+            </div>
+          </div>
+        )}
         <div className="budget-modal-actions">
           <button type="button" onClick={onCancel}>
             Cancel

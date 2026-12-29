@@ -13,6 +13,7 @@ import {
   autofillBudget,
   budgetBottomLine,
   budgetCellStatus,
+  copyBudget,
   deleteRow,
   fillRowRange,
   formatBudgetAmount,
@@ -1702,6 +1703,190 @@ describe('BudgetView', () => {
   })
 })
 
+describe('New Budget: copy the open budget', () => {
+  /** A one-row budget starting in January with an amount and a comment. */
+  function sourceBudget(): Budget {
+    const comments = new Array(12).fill('')
+    comments[3] = 'april note'
+    return makeBudget({
+      name: 'This Year',
+      startMonth: '2026-01',
+      bills: [{ category: 'Rent', amounts: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12], comments }],
+    })
+  }
+
+  function renderView(budgets: Budget[], onChange = vi.fn<(b: Budget[]) => void>()) {
+    render(
+      <BudgetView
+        budgets={budgets}
+        availableCategories={['Food', 'Rent']}
+        onChange={onChange}
+        onAddCategory={vi.fn()}
+        {...subGridDefaults}
+      />,
+    )
+    return onChange
+  }
+
+  it('offers no copy checkbox when no budget is open yet', async () => {
+    const user = userEvent.setup()
+    renderView([])
+    await user.click(screen.getByRole('button', { name: 'New' }))
+    expect(screen.queryByRole('checkbox')).not.toBeInTheDocument()
+  })
+
+  it('names the budget it would copy', async () => {
+    const user = userEvent.setup()
+    renderView([sourceBudget()])
+    await user.click(screen.getByRole('button', { name: 'New' }))
+    expect(screen.getByRole('checkbox', { name: /This Year/ })).toBeInTheDocument()
+  })
+
+  it('still seeds from the category list when the box is left unchecked', async () => {
+    const user = userEvent.setup()
+    const onChange = renderView([sourceBudget()])
+
+    await user.click(screen.getByRole('button', { name: 'New' }))
+    await user.type(screen.getByLabelText('Name'), 'Fresh')
+    await user.click(screen.getByRole('button', { name: 'Create' }))
+
+    const created = onChange.mock.calls[0][0][1]
+    expect(created.bills).toEqual([])
+    expect(created.discretionary.map((r) => r.category)).toEqual(['Food', 'Rent'])
+  })
+
+  it('copies rows, amounts and comments when the box is checked', async () => {
+    const user = userEvent.setup()
+    const onChange = renderView([sourceBudget()])
+
+    await user.click(screen.getByRole('button', { name: 'New' }))
+    await user.type(screen.getByLabelText('Name'), 'Copy')
+    fireEvent.change(screen.getByLabelText('Start month'), { target: { value: '2027-01' } })
+    await user.click(screen.getByRole('checkbox', { name: /This Year/ }))
+    await user.click(screen.getByRole('button', { name: 'Create' }))
+
+    const created = onChange.mock.calls[0][0][1]
+    expect(created.name).toBe('Copy')
+    expect(created.startMonth).toBe('2027-01')
+    expect(created.bills[0].category).toBe('Rent')
+    expect(created.bills[0].amounts).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12])
+    expect(created.bills[0].comments?.[3]).toBe('april note')
+  })
+
+  it('shifts the copy when it starts on a different month of the year', async () => {
+    const user = userEvent.setup()
+    const onChange = renderView([sourceBudget()])
+
+    await user.click(screen.getByRole('button', { name: 'New' }))
+    await user.type(screen.getByLabelText('Name'), 'Copy')
+    fireEvent.change(screen.getByLabelText('Start month'), { target: { value: '2026-04' } })
+    await user.click(screen.getByRole('checkbox', { name: /This Year/ }))
+    await user.click(screen.getByRole('button', { name: 'Create' }))
+
+    const created = onChange.mock.calls[0][0][1]
+    // The copy opens on April, so April's 4 leads and the comment rides along.
+    expect(created.bills[0].amounts).toEqual([4, 5, 6, 7, 8, 9, 10, 11, 12, 1, 2, 3])
+    expect(created.bills[0].comments?.[0]).toBe('april note')
+  })
+})
+
 // Silences the unused-binding warning when the helper is only used inside the
 // test bodies above.
 void within
+
+describe('copyBudget', () => {
+  const twelve = (start: number): number[] =>
+    Array.from({ length: 12 }, (_, i) => start + i)
+
+  it('takes the new name and start month', () => {
+    const copy = copyBudget(makeBudget(), 'Next Year', '2027-01')
+    expect(copy.name).toBe('Next Year')
+    expect(copy.startMonth).toBe('2027-01')
+  })
+
+  it('copies every section, in order', () => {
+    const source = makeBudget({
+      income: [makeRow('Salary')],
+      bills: [makeRow('Rent'), makeRow('Power')],
+      discretionary: [makeRow('Food')],
+    })
+    const copy = copyBudget(source, 'C', '2026-01')
+    expect(copy.income.map((r) => r.category)).toEqual(['Salary'])
+    expect(copy.bills.map((r) => r.category)).toEqual(['Rent', 'Power'])
+    expect(copy.discretionary.map((r) => r.category)).toEqual(['Food'])
+  })
+
+  it('keeps amounts in place when the start month is unchanged', () => {
+    const source = makeBudget({ discretionary: [makeRow('Food', twelve(1))] })
+    const copy = copyBudget(source, 'C', '2026-01')
+    expect(copy.discretionary[0].amounts).toEqual(twelve(1))
+  })
+
+  it('keeps amounts in place across a whole-year jump', () => {
+    // Jan 2026 -> Jan 2027: every month of the year lines up as it was.
+    const source = makeBudget({ discretionary: [makeRow('Food', twelve(1))] })
+    const copy = copyBudget(source, 'C', '2027-01')
+    expect(copy.discretionary[0].amounts).toEqual(twelve(1))
+  })
+
+  it('shifts amounts so each month of the year keeps its value', () => {
+    // Source starts in January, so index 0 is Jan ... index 11 is Dec.
+    const source = makeBudget({ discretionary: [makeRow('Food', twelve(1))] })
+    // The copy starts in April, so its index 0 is April — source index 3.
+    const copy = copyBudget(source, 'C', '2026-04')
+    expect(copy.discretionary[0].amounts).toEqual([4, 5, 6, 7, 8, 9, 10, 11, 12, 1, 2, 3])
+  })
+
+  it('shifts the other way when the copy starts earlier in the year', () => {
+    // Source starts in April; its index 0 is April.
+    const source = makeBudget({
+      startMonth: '2026-04',
+      discretionary: [makeRow('Food', twelve(1))],
+    })
+    // The copy starts in January, so its index 0 (Jan) takes source index 9.
+    const copy = copyBudget(source, 'C', '2027-01')
+    expect(copy.discretionary[0].amounts).toEqual([10, 11, 12, 1, 2, 3, 4, 5, 6, 7, 8, 9])
+  })
+
+  it('shifts comments alongside their amounts', () => {
+    const comments = new Array(12).fill('')
+    comments[3] = 'april note'
+    const source = makeBudget({
+      discretionary: [{ category: 'Food', amounts: twelve(1), comments }],
+    })
+    const copy = copyBudget(source, 'C', '2026-04')
+    expect(copy.discretionary[0].comments?.[0]).toBe('april note')
+    expect(copy.discretionary[0].amounts[0]).toBe(4)
+  })
+
+  it('carries the yearly cap over untouched', () => {
+    const source = makeBudget({
+      discretionary: [{ category: 'Food', amounts: new Array(12).fill(0), budgeted: 1200 }],
+    })
+    expect(copyBudget(source, 'C', '2026-07').discretionary[0].budgeted).toBe(1200)
+  })
+
+  it('omits the comments field entirely when every comment is blank', () => {
+    const source = makeBudget({
+      discretionary: [
+        { category: 'Food', amounts: new Array(12).fill(0), comments: new Array(12).fill('') },
+      ],
+    })
+    expect(copyBudget(source, 'C', '2026-04').discretionary[0].comments).toBeUndefined()
+  })
+
+  it('leaves the source budget untouched', () => {
+    const source = makeBudget({ discretionary: [makeRow('Food', twelve(1))] })
+    copyBudget(source, 'C', '2026-04')
+    expect(source.discretionary[0].amounts).toEqual(twelve(1))
+    expect(source.name).toBe('B')
+    expect(source.startMonth).toBe('2026-01')
+  })
+
+  it('does not share row or array references with the source', () => {
+    const source = makeBudget({ discretionary: [makeRow('Food', twelve(1))] })
+    const copy = copyBudget(source, 'C', '2026-01')
+    expect(copy.discretionary[0]).not.toBe(source.discretionary[0])
+    expect(copy.discretionary[0].amounts).not.toBe(source.discretionary[0].amounts)
+  })
+})
